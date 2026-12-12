@@ -116,11 +116,14 @@ pub async fn run_mqtt_worker(config: MqttConfig, mut rx: mpsc::Receiver<NepTelem
 /// Seconds without telemetry before Home Assistant marks the sensors
 /// unavailable (MQTT discovery `expire_after`). Without it HA holds the last
 /// value forever, so temperature/frequency flat-line through the night after
-/// the inverter sleeps. Roughly five missed reports: the BDM-1200-LV posts
-/// every ~60 s, the BDM-400/800 about every 10 min.
+/// the inverter sleeps. Several missed reports: the BDM-1200-LV was first seen
+/// posting every ~60 s, but a 2026-12 capture of another unit shows a steady
+/// ~297 s (294-300 s) interval, so the old 300 s made HA flap the sensors to
+/// unavailable right before every report. 900 s covers three missed 5-minute
+/// reports. The BDM-400/800 report about every 10 min.
 fn expire_after_secs(model_kind: InverterModel) -> u64 {
     match model_kind {
-        InverterModel::Bdm1200Lv => 300,
+        InverterModel::Bdm1200Lv => 900,
         InverterModel::Bdm400 | InverterModel::Bdm800 => 3000,
     }
 }
@@ -308,8 +311,8 @@ mod tests {
 
     #[test]
     fn expire_after_spans_several_missed_reports() {
-        // BDM-1200-LV reports every ~60 s; BDM-400/800 about every 10 min.
-        assert!(expire_after_secs(InverterModel::Bdm1200Lv) >= 4 * 60);
+        // BDM-1200-LV seen reporting every ~297 s; BDM-400/800 about every 10 min.
+        assert!(expire_after_secs(InverterModel::Bdm1200Lv) >= 3 * 300);
         assert!(expire_after_secs(InverterModel::Bdm800) >= 4 * 600);
         assert!(expire_after_secs(InverterModel::Bdm400) >= 4 * 600);
     }
