@@ -1,9 +1,12 @@
-# Builds the container image for linux/amd64 and linux/arm64 on every push
-# and pull request, each on a native runner (no QEMU, so the Rust build stays
-# fast). For version tags (v0.1.0 -> image tags 0.1.0 and latest) the per-arch
-# images are pushed by digest and merged into one multi-arch image at
-# ghcr.io/<owner>/nep-local-gw. The git tag must match nep-gw/Cargo.toml's
-# version.
+# Builds two images for linux/amd64 and linux/arm64 on every push and pull
+# request, each architecture on a native runner (no QEMU, so the Rust build
+# stays fast):
+#   gateway  Dockerfile            -> ghcr.io/<owner>/nep-local-gw
+#   addon    ha-addon/Dockerfile   -> ghcr.io/<owner>/nep-local-gw-addon
+# For version tags (v0.1.0 -> image tags 0.1.0 and latest) the per-arch images
+# are pushed by digest and merged into one multi-arch image per name. The git
+# tag must match nep-gw/Cargo.toml's version and ha-addon/config.yaml's
+# version (the Supervisor pulls the add-on image by that version).
 name: Publish image
 
 on:
@@ -25,25 +28,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        image: [gateway, addon]
+        arch: [amd64, aarch64]
         include:
-          - platform: linux/amd64
-            arch: amd64
+          - arch: amd64
+            platform: linux/amd64
             runner: ubuntu-24.04
-          - platform: linux/arm64
-            arch: aarch64
+          - arch: aarch64
+            platform: linux/arm64
             runner: ubuntu-24.04-arm
+          - image: gateway
+            dockerfile: Dockerfile
+            suffix: ''
+          - image: addon
+            dockerfile: ha-addon/Dockerfile
+            suffix: '-addon'
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check tag matches the crate version
+      - name: Check tag matches the crate and add-on versions
         if: env.IS_RELEASE == 'true'
         run: |
           crate=$(sed -n 's/^version = "\(.*\)"/\1/p' nep-gw/Cargo.toml | head -1)
+          addon=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' ha-addon/config.yaml | head -1)
           [ "v$crate" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != crate version $crate"; exit 1; }
+          [ "v$addon" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != add-on version $addon"; exit 1; }
 
-      - name: Image name (GHCR needs lowercase)
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Image name (GHCR needs lowercase) and version
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}${{ matrix.suffix }}" >> "$GITHUB_ENV"
+          if [ "$IS_RELEASE" = true ]; then echo "VERSION=${GITHUB_REF_NAME#v}"; else echo "VERSION=dev"; fi >> "$GITHUB_ENV"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -58,13 +73,18 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          file: ${{ matrix.dockerfile }}
           platforms: ${{ matrix.platform }}
+          # Used by ha-addon/Dockerfile for its io.hass.* labels.
+          build-args: |
+            BUILD_ARCH=${{ matrix.arch }}
+            BUILD_VERSION=${{ env.VERSION }}
           provenance: false
           # Releases push this arch's image by digest; the merge job tags it.
           # Other builds only check that the image builds.
           outputs: ${{ env.IS_RELEASE == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
-          cache-from: type=gha,scope=gateway-${{ matrix.arch }}
-          cache-to: type=gha,scope=gateway-${{ matrix.arch }},mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
 
       - name: Export digest
         if: env.IS_RELEASE == 'true'
@@ -77,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.IS_RELEASE == 'true'
         with:
-          name: digests-gateway-${{ matrix.arch }}
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
@@ -85,16 +105,23 @@ jobs:
   merge:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
+    strategy:
+      matrix:
+        include:
+          - image: gateway
+            suffix: ''
+          - image: addon
+            suffix: '-addon'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: /tmp/digests
-          pattern: digests-gateway-*
+          pattern: digests-${{ matrix.image }}-*
           merge-multiple: true
 
       - name: Image name (GHCR needs lowercase)
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}${{ matrix.suffix }}" >> "$GITHUB_ENV"
 
       - uses: docker/setup-buildx-action@v4
 
