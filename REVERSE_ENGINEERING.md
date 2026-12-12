@@ -170,16 +170,19 @@ Same framing as `/i.php`: `[0]=0x79`, `[1..3]` u16 LE length (**62**), `[3..5]=0
 | `25..27` | u16 LE | `/25.6` → W | **AC power** | high — tracked cloud `totalNow` 263→302 W |
 | `33..35` | u16 LE | `/256` → Hz | **Frequency** | high — ~60.0 Hz US grid |
 | `35..37` | u16 LE | `/100` → °C | **DSP temperature** | high — 36→41 °C under load |
+| `37..39` | u16 LE | `×3.4` → Wh (provisional) | **Daily energy, total** | high (field) / medium (scale) — see below |
 | `43..45` | u16 LE | `/25.6` → W | **PV input 1 power** (addr 1) | high — see below |
+| `45..47` | u16 LE | `×3.4` → Wh (provisional) | **PV input 1 daily energy** | high (field) — see below |
 | `49..51` | u16 LE | `/25.6` → W | **PV input 2 power** (addr 2) | high — 0 when empty |
+| `51..53` | u16 LE | `×3.4` → Wh (provisional) | **PV input 2 daily energy** | high (field) — see below |
 | `55..57` | u16 LE | `/25.6` → W | **PV input 3 power** (addr 3) | high — see below |
+| `57..59` | u16 LE | `×3.4` → Wh (provisional) | **PV input 3 daily energy** | high (field) — see below |
 | `53..55` | u16 LE | `/51.2` | internal voltage (**NOT grid RMS**) | low — input-dependent, see note |
-| `37` | u8 | — | Upload counter (~+1/upload), **not** daily energy | — |
-| `55..57` | u16 LE | — | Duplicate of AC power (`25..27`) | — |
-| `57` | u8 | — | Duplicate of byte `37` | — |
-| `39..41` | — | — | Constant `05 eb` | — |
+| `39..41` | — | — | Constant `05 eb` (`05 ec` on a second unit) | — |
 
-Not yet located: per-input DC currents (the BDM-1200-LV has up to 3 inputs) and a clean daily-energy accumulator. Derive daily/monthly energy in Home Assistant by integrating AC power (`utility_meter` / Riemann `integral`), which also keeps it cloud-independent.
+Superseded readings (kept for history): byte `37` was first logged as an "upload counter (~+1/upload)", bytes `55..57` as a duplicate of AC power, and byte `57` as a duplicate of byte `37`. All three were artefacts of single-input captures: with only input 3 producing, input 3's power equals the total and input 3's energy counter equals the total counter.
+
+Not yet located: per-input DC currents (the BDM-1200-LV has up to 3 inputs).
 
 Note the AC-power scale here is **`/25.6`**, distinct from the BDM-400's `/100` and the BDM-800's `/(25π)`; the voltage scale is **`/51.2`** vs `/25.6` on the older models. Unit tests in `nep-protocol/src/lib.rs` (`test_parse_tphp_*`) pin these against real captured packets.
 
@@ -189,3 +192,15 @@ Note the AC-power scale here is **`/25.6`**, distinct from the BDM-400's `/100` 
 The BDM-1200-LV has **three PV inputs**. Their AC power is three u16 LE words at **offsets 43, 49, 55** (6-byte stride), each `/25.6` W, that **sum exactly to the total AC power** (`@25`) — verified 59/59 payloads across a live single→dual-input transition, and cross-checked against the cloud's per-module map (`addr 1/2/3` ↔ offsets 43/49/55; an empty input reads 0). Powering one input off drops its word to 0 while the total re-balances, confirming the mapping.
 
 **Byte 53 is NOT grid voltage.** It was briefly thought to be (a single `/51.2` = 122.5 V matched the app), but powering the DC panels in different combinations showed it tracks an internal/DC quantity that changes with the *active input* — ~120 with a 425 W panel, ~60 with a 2×300 W series string — i.e. inverse to string voltage, and unaffected by the (unchanged) AC grid. It is exposed only as a diagnostic pending a proper decode with per-input controlled captures.
+
+
+### Daily energy counters (2026-12-11 capture)
+
+A 40-packet capture from a second 3-input BDM-1200-LV (09:04–12:17 on 2026-12-11, all three inputs producing, ~70–500 W) overturned the "upload counter" reading of bytes `37..39`:
+
+- **It rises with power × time, not per upload.** Increments per report were 2–3 at ~100 W, 5–8 at ~300 W, 17 at ~500 W; an upload counter would step by exactly 1.
+- **It is the sum of three per-input counters.** The u16 LE word right after each input's power word — offsets **45, 51, 57** (same 6-byte stride as the powers) — sums to the `37..39` word to within 0–2 counts on every packet (per-input rounding). In the earlier single-input captures, input 3's counter at `57` therefore "duplicated" byte `37`.
+- **Scale ≈ 3.4 Wh/count (provisional).** Trapezoidal integration of the decoded AC power over the 39 intervals gives 632.3 Wh against a 186-count rise (3.40 Wh/count); each input's power vs its own counter gives 3.39 / 3.42 / 3.39. A least-squares fit of per-interval increments gives 3.14 and the per-interval median 3.57, so with 5-minute sampling the true constant is only pinned to a few percent (3.33, π and 3.4 are all plausible). **Calibrate against the NEP app's daily kWh** (counter ÷ app Wh at the same moment) before relying on absolute totals.
+- **Reset time unconfirmed.** Presumably dawn, as on the BDM-400/800 — needs a capture spanning sunset → next morning.
+
+The same capture showed this unit **reporting every 294–300 s** (mean 297 s), not every ~60 s as first observed, and carrying `28 13 c1 f0` instead of `C3C3C3C3` in the sync field (not checked by the parser; the checksums validate). `nep-gw` now sets the BDM-1200-LV `expire_after` to 900 s so HA doesn't flap the sensors to unavailable between 5-minute reports.

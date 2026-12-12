@@ -17,7 +17,7 @@ It operates by spoofing the cloud endpoint (`http://www.nepviewer.net/i.php` or 
 * **Auto-Discovery in Home Assistant**: Automatic sensor creation in Home Assistant via MQTT Discovery (voltage, power, daily energy, temperature, frequency, reactive power, status).
 * **Prometheus Metrics**: Scraping endpoint `/metrics` for custom Grafana dashboards.
 * **NOM Parser**: Fast, safe binary parsing of the 45-byte payload implemented in Rust.
-* **BDM-1200-LV Support (`/t.php`)**: Newer NEP firmware (WiFi fw 3.01.25+, e.g. the plug-in BDM-1200-LV) posts a **69-byte** payload to **`/t.php`** instead of the 45-byte `/i.php`. The gateway decodes AC power (÷25.6 W), frequency (÷256 Hz), DSP temperature (÷100 °C) and **per-input AC power** for all three PV inputs (offsets 43/49/55, summing to the total), validated against the NEP cloud on a live unit. The byte-53 word (÷51.2) is exposed as a diagnostic *internal* voltage — it is not grid RMS (it changes with the active PV input). Set `INVERTER_MODEL=BDM-1200-LV`. Per-input DC currents and the daily-energy word are not located yet (report 0 — derive energy in HA by integrating power).
+* **BDM-1200-LV Support (`/t.php`)**: Newer NEP firmware (WiFi fw 3.01.25+, e.g. the plug-in BDM-1200-LV) posts a **69-byte** payload to **`/t.php`** instead of the 45-byte `/i.php`. The gateway decodes AC power (÷25.6 W), frequency (÷256 Hz), DSP temperature (÷100 °C) and **per-input AC power** for all three PV inputs (offsets 43/49/55, summing to the total), validated against the NEP cloud on a live unit. The byte-53 word (÷51.2) is exposed as a diagnostic *internal* voltage — it is not grid RMS (it changes with the active PV input). It also decodes the **daily energy counter**, total and per input (bytes 37 and 45/51/57; provisional 3.4 Wh/count). Set `INVERTER_MODEL=BDM-1200-LV`. Per-input DC currents are not located yet (report 0).
 * **BDM-400 & BDM-800 Support**: Handles both the single-input BDM-400 and the dual-MPPT BDM-800, including independent per-channel DC current readings on the BDM-800 (verified against a live packet capture). Set `INVERTER_MODEL` / `--model` to your model — it selects the payload field scales, not just Home Assistant metadata: the BDM-800's AC-power and daily-energy words use different scaling, calibrated against a reference meter (with BDM-400 scales a BDM-800 under-reads power by ~27%). See `CLAUDE.md` for the calibration data.
 * **Optional Cloud Passthrough**: Dual-delivery mode (`--forward-upstream`) relays packets to the real NEP cloud so the official app keeps working alongside local monitoring.
 * **DC Voltage & Power Reconstruction**: Dynamically estimates DC PV voltage and panel power using standard inverter efficiency curves (since the inverter natively omits DC PV voltage from its uploads). ⚠️ The reconstruction assumes the BDM-400's panel topology — on the BDM-800 the AC-side values and per-channel DC currents are reliable, but treat reconstructed DC voltage/power/efficiency with skepticism.
@@ -71,16 +71,25 @@ see [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for the derivation.
 | `25–26` | `uint16` (LE) | `/ 25.6` (W) | **Total AC power** |
 | `33–34` | `uint16` (LE) | `/ 256.0` (Hz) | Grid frequency |
 | `35–36` | `uint16` (LE) | `/ 100.0` (°C) | DSP temperature |
+| `37–38` | `uint16` (LE) | `× 3.4` (Wh) ⚠️ provisional | **Daily energy, total** |
 | `43–44` | `uint16` (LE) | `/ 25.6` (W) | **PV input 1 power** (addr 1) |
+| `45–46` | `uint16` (LE) | `× 3.4` (Wh) ⚠️ provisional | **PV input 1 daily energy** |
 | `49–50` | `uint16` (LE) | `/ 25.6` (W) | **PV input 2 power** (addr 2) |
+| `51–52` | `uint16` (LE) | `× 3.4` (Wh) ⚠️ provisional | **PV input 2 daily energy** |
 | `53–54` | `uint16` (LE) | `/ 51.2` | ⚠️ Internal voltage — **NOT grid RMS**; tracks an internal/DC quantity that changes with the active PV input |
 | `55–56` | `uint16` (LE) | `/ 25.6` (W) | **PV input 3 power** (addr 3) |
+| `57–58` | `uint16` (LE) | `× 3.4` (Wh) ⚠️ provisional | **PV input 3 daily energy** |
 | `67–68` | `2 × uint8` | sum, XOR | Checksums (bytes 1..66) |
 
-The three per-input powers (`43`/`49`/`55`) sum exactly to the total (`25`). Byte `37` is an
-upload counter (not daily energy); bytes `55–56` were long thought to duplicate power but are
-input 3. Per-input DC currents and a clean daily-energy word are **not located yet** — derive
-energy in Home Assistant by integrating power (see below).
+The three per-input powers (`43`/`49`/`55`) sum exactly to the total (`25`), and the three
+per-input energy counters (`45`/`51`/`57`) sum to the total counter (`37`) to within ~2 counts.
+Bytes `37–38` were long taken for an upload counter; a 40-packet capture (2026-12-11) showed them
+rising in proportion to power × time, i.e. a daily energy accumulator. The **3.4 Wh/count scale is
+provisional** — fitted by integrating power over 3 hours of 5-minute reports (632 Wh / 186
+counts; each input's counter agrees at 3.39–3.42) — and should be refined against the NEP app's
+daily kWh. Reset time (presumably dawn, like the BDM-400/800) is unconfirmed. Per-input DC
+currents are **not located yet**. The unit in that capture reported every **~297 s** (not ~60 s)
+and sent `2813c1f0` rather than `C3C3C3C3` in the sync field (not checked by the parser).
 
 ---
 
@@ -239,13 +248,14 @@ On receiving telemetry from a new microinverter serial number, the gateway autom
 DC Current total + per-channel (A), DC Voltage (V, reconstructed), DC Power (W, reconstructed),
 Temperature (°C), Daily Energy (Wh), Reactive Power (VAR), Error State, Operating Mode.
 
-**BDM-1200-LV (`/t.php`):** AC Power (W), **PV Input 1/2/3 Power** (W), Grid Frequency (Hz),
-Temperature (°C), Internal Voltage (V, diagnostic — not grid RMS), Error State. The DC-side,
-daily-energy, and reactive-power sensors are omitted because those fields aren't located in the
-`/t.php` payload yet.
+**BDM-1200-LV (`/t.php`):** AC Power (W), **PV Input 1/2/3 Power** (W), Daily Energy (Wh),
+**PV Input 1/2/3 Daily Energy** (Wh), Grid Frequency (Hz), Temperature (°C), Internal Voltage
+(V, diagnostic — not grid RMS), Error State. The DC-side and reactive-power sensors are omitted
+because those fields aren't located in the `/t.php` payload yet.
 
-Every sensor sets `expire_after` (300 s on the BDM-1200-LV, which reports every ~60 s; 3000 s on
-the BDM-400/800, which report about every 10 min). When the inverter sleeps at night the sensors
+Every sensor sets `expire_after` (900 s on the BDM-1200-LV, which has been seen reporting every
+~60 s on one unit and every ~5 min on another; 3000 s on the BDM-400/800, which report about
+every 10 min). When the inverter sleeps at night the sensors
 go **unavailable** in HA instead of holding the last temperature/frequency until morning.
 
 > **Tip:** create a *dedicated* Home Assistant user for MQTT (Settings → People → **Users** tab,
@@ -254,10 +264,12 @@ go **unavailable** in HA instead of holding the last temperature/frequency until
 > registry at first creation — renaming the discovery config later won't move it; rename via
 > **Settings → Entities** if you want a different id.
 
-### Home Assistant energy sensors (deriving kWh)
+### Home Assistant energy sensors
 
-The BDM-1200-LV `/t.php` payload has no clean daily-energy word, so build energy from power in
-HA (this also keeps it cloud-independent):
+On the BDM-1200-LV, add the **Daily Energy** sensor (`total_increasing`, Wh) as **Solar
+production** in the **Energy dashboard**; HA handles the daily reset itself. Its scale is still
+provisional (see the `/t.php` layout above), so if its totals disagree with the NEP app, you can
+instead build energy from power:
 
 1. **Settings → Devices & Services → Helpers → Create Helper → Integration - Riemann sum** on
    `sensor.nep_<serial>_ac_power`, method *Trapezoidal*, metric prefix *k* (→ kWh). This gives a
