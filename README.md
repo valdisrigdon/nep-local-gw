@@ -187,6 +187,9 @@ The gateway is packaged in an optimized Alpine-based multi-stage Dockerfile that
 > to the gateway, give the *container* an honest public resolver (`dns: [1.1.1.1, 8.8.8.8]` in
 > compose) so its upstream relay reaches the *real* cloud instead of looping back to itself.
 
+### Published image
+A GitHub Actions workflow (`.github/workflows/publish.yml`) builds the image on every push and publishes `linux/amd64` images to `ghcr.io/<owner>/nep-local-gw` (the repository owner's namespace) for version tags: pushing git tag `v0.1.0` publishes image tags `0.1.0` and `latest`. The git tag must match `nep-gw/Cargo.toml`'s version, so bump that first.
+
 ### Build Image
 ```bash
 docker build -t nep-gw .
@@ -201,6 +204,8 @@ docker run -d \
   -e MQTT_HOST=192.168.1.50 \
   -e MQTT_PORT=1883 \
   -e RUST_LOG=info \
+  -e INVERTER_MODEL=BDM-800 \
+  -e FORWARD_UPSTREAM=true \
   --restart unless-stopped \
   nep-gw
 ```
