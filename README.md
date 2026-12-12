@@ -111,6 +111,11 @@ Assistant Green/Yellow). Its files are in [`ha-addon/`](ha-addon/); the image
 `ghcr.io/<owner>/nep-local-gw-addon` is built and published by the same workflow as the main
 image, and `ha-addon/config.yaml`'s `version` must match the release tag.
 
+**Dev builds:** every push to the `dev` branch publishes images tagged `<version>-<short sha>`
+and adds a commit to the generated `ha-dev` branch. Add `https://github.com/valdisrigdon/nep-local-gw#ha-dev`
+as a second repository to install **NEP Local Gateway (dev)**; each push to `dev` then shows up
+as an add-on update. (`ha-dev` is written by CI — don't commit to it.)
+
 ---
 
 ## 🛠️ Getting Started
