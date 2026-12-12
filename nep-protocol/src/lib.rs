@@ -434,6 +434,110 @@ mod tests {
         assert!((e_sum - t.daily_energy_wh).abs() <= 2.0 * BDM1200LV_WH_PER_COUNT);
     }
 
+    /// All 40 packets of a 3-hour live capture from a 3-input BDM-1200-LV
+    /// (2026-12-11 09:04-12:17, one report every ~297 s, ~70-500 W), in
+    /// order. Serial anonymized to 0xDEADBEEF with both checksums recomputed;
+    /// every other byte is as captured.
+    const BDM1200LV_CAPTURE_2026_12_11: [&str; 40] = [
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000ee09891b200800011a3cff0a130005ec891b3c0306009a1b61030600581b500306000000000000009c89024e",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000f6093b1c20080001033c010b160005ec3b1c4f030700171c7b030700341c2c0307000000000000005b8c8882",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000068075f1a100800012c3c310b180005ec5f1a76020700801a7c020800381a740208000000000000003f8037a7",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000d90fa21b20080001263c300b1a0005eca21b2e050800b21b4f050800421b5b050800000000000000f095c3f9",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000cb0b621c20080001263c310b1d0005ec621c8a0309007b1a7e040a00f91bc3030a00000000000000de8e90a2",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000240df01b20080001373c600b200005ecf01bd7030a00911aac040a004f1aa0040a000000000000005b8f8b07",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00007a0fff1a30080001313c6f0b230005ecff1a0f050b001f1b3c050c00c71a2d050b000000000000004a93728e",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00006913581b400800012e3c600b270005ec581b67060c00941b79060d00011b88060d00000000000000909c11f7",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000ca10351b400800011a3c600b2c0005ec351b81050e004a1ba9050e00021b9e050e00000000000000b79653b9",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00002a08d91c30080001143c610b2f0005ecd91c69020f00351c3b0310008c1c86020f00000000000000288b1e34",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000009092e1c300800012f3c910b310005ec2e1c0b031000331c280310002a1cd4021000000000000000798bc210",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000380da01a300800011a3cc00b330005eca01a92041000b01ab2041100f11bf30311000000000000001e8f105c",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000940f1e1b400800011d3cc00b370005ec1e1b15051200051b4b051200de1a330512000000000000002f943f8b",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000820d5f1c300800011a3caf0b3b0005ec5f1cd0031300a61add041400901ad4041300000000000000c491613d",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00002509061b300800011a3c9f0b3d0005ec061bf9021400321b08031400831a23031400000000000000cb865c3c",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000093090e1b20080001173c800b3f0005ec0e1b260314002a1b42031500e41a2a031500000000000000e2878c40",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000ce0e8d1a30080001143c710b420005ec8d1ad8041500b01a020516006b1af40416000000000000006890a76b",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00008c0dff1a30080001083c7f0b450005ecff1a64041600bc1a8d041700201a990417000000000000008f8ef1dd",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000760b151c20080001203c900b480005ec151c8e0317001d1b47041800d61ba0031800000000000000c68e61fd",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000150cca1a20080001173ca00b4a0005ecca1a65041800f01a6f041900581c40031800000000000000ce8d6ed8",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000140fda1a30080001143ca00b4d0005ecda1ae7041900a91a1d051a00321a0f0519000000000000009291fe00",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000d60f2e1a20080001053c9f0b510005ec2e1a44051a00141b52051b00db1a3f051b00000000000000ba925143",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000067156a1b30080001033c8f0b550005ec6a1bfc061c00961b3f071d005c1b2b071c000000000000005ea1b6fc",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000ba1faa1b400800012e3c800b5b0005ecaa1b750a1e00bf1bb00a1f006a1b940a1e00000000000000f3b60965",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00002a1a231b400800012c3c900b620005ec231b9a082000321be50821001a1ba908200000000000000002aa1070",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00006f138c1b400800011d3c900b670005ec8c1b4a0622005e1ba3062300181b82062200000000000000869dfe64",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000ab10b21a30080001293c900b6b0005ecb21a89052300401b97052400d81a8a052300000000000000ee95bdaf",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00009b11501b300800011a3c800b6f0005ec501bca0524007b1be50525000b1bea0525000000000000006099a983",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000041149f1b20080001143c7f0b740005ec9f1ba1062600951bda0627004d1bc50626000000000000009a9f2989",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00002c17791b30080001173c7f0b790005ec791b94072700991bc1072900fd1ad7072800000000000000f6a4eb2f",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000401a321b40080001203c710b7f0005ec321b9d082900281bf1082b00051bb1082a000000000000003daa86d2",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000b31b511b40080001233c800b850005ec511b1a092b007d1b4c092d00f81a4c092c00000000000000c7ada0b8",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00001520891b500800012f3c900b8c0005ec891b920a2e00a01be50a2f006a1b9d0a2e00000000000000cab7b98f",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000cd236b1b500800011a3ca00b940005ec6b1bc20b30008d1b140c3200411bf50b3100000000000000ccbecb93",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000041246f1b50080001263cb10b9c0005ec6f1bea0b33006b1b410c3500431b150c3400000000000000cbbfcc44",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000f523471b60080001203cc10ba50005ec471be00b3600791b180c3700181bfb0b3700000000000000f0be1345",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde000038227a1b60080001203cd10bad0005ec7a1b390b38006e1b910b3a00281b6d0b390000000000000001bc3189",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000621b601b50080001233cf00bb40005ec601bed083b005c1b43093d00f71a31093c0000000000000000ae1246",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde00005c215e1b60080001293cf00bbc0005ec5e1b000b3d00781b310b3f00201b290b3e0000000000000058badc4c",
+        "793e004014ffffffffffffffff34002813c1f0efbeadde0000ee316b1b80080001253c310ccd0005ec6b1b6e1043003e1bd3104500fe1aab104400000000000000badbe0c4",
+    ];
+
+    #[test]
+    fn test_parse_tphp_capture_series_invariants() {
+        let mut prev_total: Option<f64> = None;
+        let mut prev_inputs: Option<[f64; 3]> = None;
+        for (i, hex) in BDM1200LV_CAPTURE_2026_12_11.iter().enumerate() {
+            let bytes = hex::decode(hex).unwrap();
+            let t = parse_tphp_payload(&bytes, InverterModel::Bdm1200Lv)
+                .unwrap_or_else(|e| panic!("packet {i} failed to parse: {e}"));
+            assert_eq!(t.serial_number, 0xdeadbeef, "packet {i}");
+            assert_eq!(t.status_code, 0, "packet {i}");
+
+            // The three per-input powers sum to the total (rounding only).
+            let p_sum: f64 = t.pv_input_power_w.iter().sum();
+            assert!(
+                (p_sum - t.ac_power_w).abs() < 0.1,
+                "packet {i}: inputs {:?} sum {p_sum} vs total {}",
+                t.pv_input_power_w,
+                t.ac_power_w
+            );
+
+            // Plausible ranges for a sunny-morning 60 Hz US capture.
+            assert!(t.ac_power_w > 50.0 && t.ac_power_w < 1200.0, "packet {i}: {} W", t.ac_power_w);
+            assert!((59.9..60.3).contains(&t.ac_freq_hz), "packet {i}: {} Hz", t.ac_freq_hz);
+            assert!((20.0..40.0).contains(&t.temp_c), "packet {i}: {} C", t.temp_c);
+
+            // The per-input energy counters sum to the total counter to within
+            // 2 counts (per-input rounding).
+            let e_sum: f64 = t.pv_input_energy_wh.iter().sum();
+            assert!(
+                (e_sum - t.daily_energy_wh).abs() <= 2.0 * BDM1200LV_WH_PER_COUNT + 1e-9,
+                "packet {i}: inputs {:?} sum {e_sum} vs total {}",
+                t.pv_input_energy_wh,
+                t.daily_energy_wh
+            );
+
+            // Daily energy only ever rises within a day: total and per input.
+            if let Some(prev) = prev_total {
+                assert!(t.daily_energy_wh >= prev, "packet {i}: total fell {prev} -> {}", t.daily_energy_wh);
+            }
+            if let Some(prev) = prev_inputs {
+                for k in 0..3 {
+                    assert!(
+                        t.pv_input_energy_wh[k] >= prev[k],
+                        "packet {i}: input {} fell {} -> {}",
+                        k + 1,
+                        prev[k],
+                        t.pv_input_energy_wh[k]
+                    );
+                }
+            }
+            prev_total = Some(t.daily_energy_wh);
+            prev_inputs = Some(t.pv_input_energy_wh);
+        }
+        // Whole-capture rise: counter 19 -> 205.
+        assert_eq!(prev_total, Some(697.0));
+    }
+
     #[test]
     fn test_parse_tphp_second_sample() {
         let hex = "793e004014ffffffffffffffff3400c3c3c3c3e03a51860000f41c4f0060080001fc3b510f370005eb4f0000000000800000000000dc17f41c3700000000000000b9dbde64";
