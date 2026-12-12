@@ -1,0 +1,49 @@
+# Local test stack for nep-gw: the gateway plus a throwaway MQTT broker.
+#
+#   docker compose up -d --build        # build + start both
+#   docker compose logs -f nep-gw       # raw hex + decoded values
+#   docker compose exec mqtt mosquitto_sub -t '#' -v   # what HA would receive
+#   python3 pcap_payloads.py nep-1200.pcap --replay http://localhost:8080
+#   docker compose down                 # stop and remove everything
+#
+# Settings come from a .env file next to this one (optional; see .env.example).
+# To publish to Home Assistant's broker instead of the test one, set MQTT_HOST /
+# MQTT_USERNAME / MQTT_PASSWORD in .env and start only the gateway:
+#   docker compose up -d --build --no-deps nep-gw
+
+services:
+  mqtt:
+    image: eclipse-mosquitto:2
+    # Anonymous, unauthenticated broker: for local testing only.
+    command: mosquitto -c /mosquitto-no-auth.conf
+    ports:
+      - "${MQTT_TEST_PORT:-1883}:1883"   # optional: lets MQTT Explorer etc. on the Mac connect
+    restart: unless-stopped
+
+  nep-gw:
+    build: .
+    image: nep-gw
+    depends_on:
+      - mqtt
+    ports:
+      - "${NEP_PORT:-8080}:80"         # use 80 when the real inverter should reach it
+    # MQTT_USERNAME / MQTT_PASSWORD reach the container only from .env, and only
+    # if set there (an empty username would make the gateway try to log in).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "80"
+      MQTT_HOST: ${MQTT_HOST:-mqtt}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      INVERTER_MODEL: ${INVERTER_MODEL:-BDM-1200-LV}
+      # Off by default: replaying captured packets with this on would upload
+      # stale data to the real NEP cloud.
+      FORWARD_UPSTREAM: ${FORWARD_UPSTREAM:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+    # Honest public resolvers, so cloud passthrough reaches the real
+    # www.nepviewer.net even if your LAN DNS spoofs it.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    restart: unless-stopped

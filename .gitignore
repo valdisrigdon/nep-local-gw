@@ -22,3 +22,6 @@ __pycache__/
 # Infrastructure & Telemetry
 .gitea/
 data/
+
+# Local docker compose settings (may contain MQTT credentials)
+.env
