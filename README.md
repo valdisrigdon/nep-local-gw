@@ -14,6 +14,7 @@ It operates by spoofing the cloud endpoint (`http://www.nepviewer.net/i.php` or 
 
 * **100% Local**: Run your solar balcony kit without cloud dependencies.
 * **Axum-based HTTP Gateway**: Light and performant HTTP server implementing Time Sync responses expected by the inverter RTC.
+* **Home Assistant Add-on**: Install from this repository in the Add-on Store; it picks up the Mosquitto broker automatically. See [below](#-home-assistant-add-on).
 * **Auto-Discovery in Home Assistant**: Automatic sensor creation in Home Assistant via MQTT Discovery (voltage, power, daily energy, temperature, frequency, reactive power, status).
 * **Prometheus Metrics**: Scraping endpoint `/metrics` for custom Grafana dashboards.
 * **NOM Parser**: Fast, safe binary parsing of the 45-byte payload implemented in Rust.
@@ -90,6 +91,25 @@ counts; each input's counter agrees at 3.39–3.42) — and should be refined ag
 daily kWh. Reset time (presumably dawn, like the BDM-400/800) is unconfirmed. Per-input DC
 currents are **not located yet**. The unit in that capture reported every **~297 s** (not ~60 s)
 and sent `2813c1f0` rather than `C3C3C3C3` in the sync field (not checked by the parser).
+
+---
+
+## 🏠 Home Assistant Add-on
+
+If you run **Home Assistant OS** (or Supervised), install the gateway as an add-on instead of
+running a container yourself:
+
+1. **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, add
+   `https://github.com/valdisrigdon/nep-local-gw`.
+2. Install **NEP Local Gateway**, set `inverter_model`, and start it.
+3. Point `www.nepviewer.net` at your Home Assistant host for the inverter only (see the add-on's
+   **Documentation** tab for a Pi-hole recipe).
+
+The add-on uses the Mosquitto broker add-on automatically (or a broker you configure), needs
+port 80 on the Home Assistant host, and runs on `amd64` and `aarch64` (Raspberry Pi 4/5, Home
+Assistant Green/Yellow). Its files are in [`ha-addon/`](ha-addon/); the image
+`ghcr.io/<owner>/nep-local-gw-addon` is built and published by the same workflow as the main
+image, and `ha-addon/config.yaml`'s `version` must match the release tag.
 
 ---
 
@@ -299,7 +319,7 @@ This project is licensed under the **GNU GPLv3** - see the [LICENSE](LICENSE) fi
 
 ## 🤝 Credits & Lineage
 
-This is a fork chain: **[Nic0w/nep-local-gw](https://github.com/Nic0w/nep-local-gw)** (original local NEP gateway, GPLv3) → **[cronnelly/nep-local-gw](https://github.com/cronnelly/nep-local-gw)** (BDM-800 support, optional cloud passthrough, MQTT auth) → this fork (**BDM-1200-LV `/t.php`** support, byte-exact raw-TCP upstream forwarder for the picky cloud endpoint, native multi-arch Docker build).
+This is a fork chain: **[Nic0w/nep-local-gw](https://github.com/Nic0w/nep-local-gw)** (original local NEP gateway, GPLv3) → **[cronnelly/nep-local-gw](https://github.com/cronnelly/nep-local-gw)** (BDM-800 support, optional cloud passthrough, MQTT auth) → **[kaibae19/nep-local-gw](https://github.com/kaibae19/nep-local-gw)** (**BDM-1200-LV `/t.php`** support, byte-exact raw-TCP upstream forwarder for the picky cloud endpoint, native Docker build) → this fork (BDM-1200-LV daily energy counters, multi-arch images, Home Assistant add-on).
 
 
 Special thanks to the community efforts, particularly **[BlinxFox/nep-gw](https://github.com/BlinxFox/nep-gw)**, for providing the initial hardware references and inspiration for local BDM-600/MMI-600 telemetry redirection.
