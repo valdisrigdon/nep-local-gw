@@ -1,4 +1,5 @@
-# Stage 1: Builder - static musl binary for the build platform (amd64 in CI)
+# Stage 1: Builder - static musl binary for the build platform (CI builds
+# amd64 and arm64 natively, one runner each)
 FROM rust:1-alpine AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /app

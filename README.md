@@ -197,7 +197,7 @@ The gateway is packaged in an optimized Alpine-based multi-stage Dockerfile that
 > compose) so its upstream relay reaches the *real* cloud instead of looping back to itself.
 
 ### Published image
-A GitHub Actions workflow (`.github/workflows/publish.yml`) builds the image on every push and publishes `linux/amd64` images to `ghcr.io/<owner>/nep-local-gw` (the repository owner's namespace) for version tags: pushing git tag `v0.1.0` publishes image tags `0.1.0` and `latest`. The git tag must match `nep-gw/Cargo.toml`'s version, so bump that first.
+A GitHub Actions workflow (`.github/workflows/publish.yml`) builds the image for `linux/amd64` and `linux/arm64` (each on a native runner) on every push, and for version tags publishes one multi-arch image to `ghcr.io/<owner>/nep-local-gw` (the repository owner's namespace), so the same name pulls the right build on a PC, a Raspberry Pi or an Apple-silicon Mac: pushing git tag `v0.1.0` publishes image tags `0.1.0` and `latest`. The git tag must match `nep-gw/Cargo.toml`'s version, so bump that first.
 
 ### Build Image
 ```bash
