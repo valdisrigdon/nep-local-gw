@@ -91,6 +91,9 @@ pub async fn run_mqtt_worker(config: MqttConfig, mut rx: mpsc::Receiver<NepTelem
             "pv1_power_w": (telemetry.pv_input_power_w[0] * 100.0).round() / 100.0,
             "pv2_power_w": (telemetry.pv_input_power_w[1] * 100.0).round() / 100.0,
             "pv3_power_w": (telemetry.pv_input_power_w[2] * 100.0).round() / 100.0,
+            "pv1_energy_wh": (telemetry.pv_input_energy_wh[0] * 100.0).round() / 100.0,
+            "pv2_energy_wh": (telemetry.pv_input_energy_wh[1] * 100.0).round() / 100.0,
+            "pv3_energy_wh": (telemetry.pv_input_energy_wh[2] * 100.0).round() / 100.0,
             "status": if telemetry.status_code == 0 { "OK" } else { "Error" },
             "error_state": telemetry.error_state_str(),
             "operating_mode": telemetry.operating_mode_str(),
@@ -243,17 +246,24 @@ async fn publish_ha_discovery(
         ),
     ];
 
-    // BDM-1200-LV (/t.php): only AC power, voltage, frequency, temperature and
-    // error state are decoded, plus per-input AC power (offsets 43/49/55 summing
-    // to the total). Drop the DC-side / daily-energy / reactive / operating-mode
-    // placeholders that aren't located for this payload, and add PV 1/2/3.
+    // BDM-1200-LV (/t.php): AC power, voltage, frequency, temperature, error
+    // state and daily energy are decoded, plus per-input AC power (offsets
+    // 43/49/55, summing to the total) and per-input daily energy (45/51/57,
+    // summing to the total counter). Drop the DC-side / reactive /
+    // operating-mode placeholders that aren't located for this payload.
     if model_kind == InverterModel::Bdm1200Lv {
         sensors.retain(|(id, ..)| {
-            matches!(*id, "ac_power" | "ac_voltage" | "ac_freq" | "temperature" | "error_state")
+            matches!(
+                *id,
+                "ac_power" | "ac_voltage" | "ac_freq" | "temperature" | "error_state" | "daily_energy"
+            )
         });
         sensors.push(("pv1_power", "PV Input 1 Power", "power", "W", "pv1_power_w"));
         sensors.push(("pv2_power", "PV Input 2 Power", "power", "W", "pv2_power_w"));
         sensors.push(("pv3_power", "PV Input 3 Power", "power", "W", "pv3_power_w"));
+        sensors.push(("pv1_energy", "PV Input 1 Daily Energy", "energy", "Wh", "pv1_energy_wh"));
+        sensors.push(("pv2_energy", "PV Input 2 Daily Energy", "energy", "Wh", "pv2_energy_wh"));
+        sensors.push(("pv3_energy", "PV Input 3 Daily Energy", "energy", "Wh", "pv3_energy_wh"));
     }
 
     for (id, name, dev_class, unit, json_key) in sensors {
@@ -274,7 +284,11 @@ async fn publish_ha_discovery(
         }
 
         match id {
-            "daily_energy" => config["state_class"] = json!("total_increasing"),
+            // Daily counters that reset (at dawn): HA treats any decrease as
+            // a meter reset, which is what total_increasing is for.
+            "daily_energy" | "pv1_energy" | "pv2_energy" | "pv3_energy" => {
+                config["state_class"] = json!("total_increasing")
+            }
             "efficiency" => {}
             "error_state" => {
                 config["options"] = json!([

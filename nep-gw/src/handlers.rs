@@ -127,12 +127,13 @@ pub async fn handle_tphp_post(
     match parse_tphp_payload(&body, InverterModel::Bdm1200Lv) {
         Ok(telemetry) => {
             info!(
-                "Parsed /t.php telemetry from serial {:08x}: {:.0} W, {:.1} V, {:.2} Hz, {:.1} C",
+                "Parsed /t.php telemetry from serial {:08x}: {:.0} W, {:.1} V, {:.2} Hz, {:.1} C, today {:.0} Wh",
                 telemetry.serial_number,
                 telemetry.ac_power_w,
                 telemetry.ac_voltage_v,
                 telemetry.ac_freq_hz,
-                telemetry.temp_c
+                telemetry.temp_c,
+                telemetry.daily_energy_wh
             );
             if let Err(e) = state.tx.send(telemetry).await {
                 error!("Failed to forward /t.php telemetry to MQTT worker: {:?}", e);
