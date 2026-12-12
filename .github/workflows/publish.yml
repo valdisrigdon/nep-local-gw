@@ -1,17 +1,25 @@
-# Builds two images for linux/amd64 and linux/arm64 on every push and pull
-# request, each architecture on a native runner (no QEMU, so the Rust build
-# stays fast):
+# Builds two images for linux/amd64 and linux/arm64, each architecture on a
+# native runner (no QEMU, so the Rust build stays fast):
 #   gateway  Dockerfile            -> ghcr.io/<owner>/nep-local-gw
 #   addon    ha-addon/Dockerfile   -> ghcr.io/<owner>/nep-local-gw-addon
-# For version tags (v0.1.0 -> image tags 0.1.0 and latest) the per-arch images
-# are pushed by digest and merged into one multi-arch image per name. The git
-# tag must match nep-gw/Cargo.toml's version and ha-addon/config.yaml's
-# version (the Supervisor pulls the add-on image by that version).
+#
+# What gets published depends on what was pushed:
+#   v* tag       release  images <version> + latest. The tag must match
+#                         nep-gw/Cargo.toml's and ha-addon/config.yaml's
+#                         version (the Supervisor pulls the add-on by it).
+#   dev branch   dev      images <crate version>-<short sha> + dev, then the
+#                         generated ha-dev branch gets a commit so Home
+#                         Assistant (repository URL ...#ha-dev) offers that
+#                         build as an add-on update.
+#   anything     check    build only, nothing pushed.
+#     else
+# Per-arch images are pushed by digest and merged into one multi-arch image
+# per name.
 name: Publish image
 
 on:
   push:
-    branches: [public]
+    branches: [public, dev]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -20,11 +28,41 @@ permissions:
   contents: read
   packages: write
 
-env:
-  IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+# A newer push to the same branch supersedes a running dev/check build;
+# release tags always run to completion.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  # Works out what this run is and the version to stamp on its images.
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.meta.outputs.mode }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: meta
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' nep-gw/Cargo.toml | head -1)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            addon=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' ha-addon/config.yaml | head -1)
+            [ "v$crate" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != crate version $crate"; exit 1; }
+            [ "v$addon" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != add-on version $addon"; exit 1; }
+            mode=release; version="${GITHUB_REF_NAME#v}"
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/dev ]; then
+            mode=dev; version="${crate}-${GITHUB_SHA::7}"
+          else
+            mode=check; version="${crate}-check"
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### $mode build, version \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: meta
     strategy:
       fail-fast: false
       matrix:
@@ -44,26 +82,19 @@ jobs:
             dockerfile: ha-addon/Dockerfile
             suffix: '-addon'
     runs-on: ${{ matrix.runner }}
+    env:
+      MODE: ${{ needs.meta.outputs.mode }}
+      VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check tag matches the crate and add-on versions
-        if: env.IS_RELEASE == 'true'
-        run: |
-          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' nep-gw/Cargo.toml | head -1)
-          addon=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' ha-addon/config.yaml | head -1)
-          [ "v$crate" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != crate version $crate"; exit 1; }
-          [ "v$addon" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME != add-on version $addon"; exit 1; }
-
-      - name: Image name (GHCR needs lowercase) and version
-        run: |
-          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}${{ matrix.suffix }}" >> "$GITHUB_ENV"
-          if [ "$IS_RELEASE" = true ]; then echo "VERSION=${GITHUB_REF_NAME#v}"; else echo "VERSION=dev"; fi >> "$GITHUB_ENV"
+      - name: Image name (GHCR needs lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}${{ matrix.suffix }}" >> "$GITHUB_ENV"
 
       - uses: docker/setup-buildx-action@v4
 
       - uses: docker/login-action@v4
-        if: env.IS_RELEASE == 'true'
+        if: env.MODE != 'check'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -80,14 +111,14 @@ jobs:
             BUILD_ARCH=${{ matrix.arch }}
             BUILD_VERSION=${{ env.VERSION }}
           provenance: false
-          # Releases push this arch's image by digest; the merge job tags it.
-          # Other builds only check that the image builds.
-          outputs: ${{ env.IS_RELEASE == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+          # Release and dev builds push this arch's image by digest; the merge
+          # job tags it. Check builds only verify that the image builds.
+          outputs: ${{ env.MODE != 'check' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
 
       - name: Export digest
-        if: env.IS_RELEASE == 'true'
+        if: env.MODE != 'check'
         run: |
           mkdir -p /tmp/digests
           touch "/tmp/digests/${DIGEST#sha256:}"
@@ -95,7 +126,7 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
 
       - uses: actions/upload-artifact@v4
-        if: env.IS_RELEASE == 'true'
+        if: env.MODE != 'check'
         with:
           name: digests-${{ matrix.image }}-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -103,8 +134,8 @@ jobs:
           retention-days: 1
 
   merge:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: needs.meta.outputs.mode != 'check'
+    needs: [meta, build]
     strategy:
       matrix:
         include:
@@ -113,6 +144,9 @@ jobs:
           - image: addon
             suffix: '-addon'
     runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      MOVING_TAG: ${{ needs.meta.outputs.mode == 'release' && 'latest' || 'dev' }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -131,20 +165,68 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE }}
-          tags: type=semver,pattern={{version}}
-
       - name: Create the multi-arch image
         working-directory: /tmp/digests
         run: |
-          # Word splitting is intended: one -t per tag, one source per digest.
+          # Word splitting is intended: one source per digest.
           # shellcheck disable=SC2046
           docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:$MOVING_TAG" \
             $(printf "$IMAGE@sha256:%s " *)
 
       - name: Inspect
-        run: docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
+        run: docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+  # Dev builds only: add a commit to the generated ha-dev branch
+  # (repository.yaml + ha-addon/ with version <crate version>-<short sha>) so
+  # Home Assistant sees a new add-on version. GITHUB_TOKEN pushes don't
+  # trigger workflows.
+  ha-dev:
+    if: needs.meta.outputs.mode == 'dev'
+    needs: [meta, merge]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Generate the ha-dev tree
+        run: |
+          out="$RUNNER_TEMP/ha-dev"
+          mkdir -p "$out"
+          cp repository.yaml "$out/"
+          cp -r ha-addon "$out/"
+          sed -i 's/^name: \(.*\)$/name: \1 (dev)/' "$out/repository.yaml" "$out/ha-addon/config.yaml"
+          sed -i "s/^version: .*/version: \"$VERSION\"/" "$out/ha-addon/config.yaml"
+          cat > "$out/README.md" <<EOF
+          # NEP Local Gateway — dev add-on channel
+
+          Generated by CI from \`dev\` at ${GITHUB_SHA::7}; do not edit. Add
+          \`https://github.com/${GITHUB_REPOSITORY}#ha-dev\` as an add-on
+          repository in Home Assistant to install dev builds.
+          EOF
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          grep -n '^\(name\|version\|image\):' "$out/ha-addon/config.yaml"
+
+      - name: Commit to ha-dev
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Build on top of the existing ha-dev (one commit per dev build, so
+          # its history records what was published when); start it if absent.
+          if git fetch --quiet --depth=1 origin ha-dev 2>/dev/null; then
+            git switch --quiet --detach FETCH_HEAD
+            git rm -rq --ignore-unmatch -- .
+          else
+            git switch --quiet --orphan "ha-dev-build-${GITHUB_RUN_ID:-local}"
+          fi
+          cp -r "$OUT"/. .
+          git add -A
+          if git diff --cached --quiet; then
+            echo "ha-dev already has add-on $VERSION; nothing to commit."
+            exit 0
+          fi
+          git commit -q -m "ha-dev: add-on $VERSION (from dev ${GITHUB_SHA::7})"
+          git push origin HEAD:refs/heads/ha-dev
