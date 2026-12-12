@@ -68,9 +68,14 @@ impl InverterModel {
         match self {
             Self::Bdm400 => raw as f64 / 5.0,
             Self::Bdm800 => raw as f64 * 0.2308,
-            // The BDM-1200-LV /t.php daily-energy word has not been located
-            // yet (byte 37 is an upload counter, not energy). Unused.
-            Self::Bdm1200Lv => raw as f64 / 5.0,
+            // BDM-1200-LV /t.php daily-energy counter (bytes 37-38, plus the
+            // per-input counters at 45/51/57). PROVISIONAL scale: fitted by
+            // integrating AC power over a 3-hour, 40-packet capture (5-minute
+            // reports, 2026-12-11) -- 632 Wh over 186 counts = 3.40 Wh/count,
+            // with each input's counter agreeing (3.39/3.42/3.39). The 5-minute
+            // sampling only pins this to a few percent; refine it against the
+            // NEP app's daily kWh.
+            Self::Bdm1200Lv => raw as f64 * BDM1200LV_WH_PER_COUNT,
         }
     }
 
@@ -87,6 +92,10 @@ impl InverterModel {
         }
     }
 }
+
+/// Watt-hours per count of the BDM-1200-LV `/t.php` energy counters.
+/// Provisional -- see `InverterModel::scale_energy_wh`.
+pub const BDM1200LV_WH_PER_COUNT: f64 = 3.4;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NepTelemetry {
@@ -121,6 +130,12 @@ pub struct NepTelemetry {
     /// 6-byte stride, each u16 LE /25.6); they sum to `ac_power_w`. Zeroed on
     /// the /i.php models. Validated 59/59 payloads on a live 3-input unit.
     pub pv_input_power_w: [f64; 3],
+    /// Per-PV-input daily energy in Watt-hours (index 0 = input 1).
+    /// Only populated for the BDM-1200-LV `/t.php` payload: the u16 LE word
+    /// right after each input's power word (offsets 45/51/57). The three sum
+    /// to the total counter at 37 to within ~2 counts (rounding). Zeroed on
+    /// the /i.php models.
+    pub pv_input_energy_wh: [f64; 3],
 }
 
 impl NepTelemetry {
@@ -269,6 +284,7 @@ fn parse_data_section(input: &[u8], model: InverterModel) -> IResult<&[u8], NepT
             version_raw,
             reactive_power_var,
             pv_input_power_w: [0.0, 0.0, 0.0],
+            pv_input_energy_wh: [0.0, 0.0, 0.0],
         },
     ))
 }
@@ -295,21 +311,26 @@ pub fn parse_payload(input: &[u8], model: InverterModel) -> Result<NepTelemetry,
 /// Parse the 69-byte `/t.php` payload emitted by newer NEP firmware (e.g. the
 /// BDM-1200-LV on WiFi fw 3.01.25+). Same `0x79`/`0x4014` framing and dual
 /// checksums as the 45-byte `/i.php` payload, but with an extended 52-byte data
-/// section. Only fields validated against the NEP cloud and app are decoded;
-/// the per-input DC currents and the daily-energy word have not been located
-/// yet and are reported as 0 (derive energy in Home Assistant by integrating
-/// AC power).
+/// section. The per-input DC currents have not been located yet and are
+/// reported as 0.
 ///
-/// Field map (offsets into the 69-byte frame), validated 2026-09:
+/// Field map (offsets into the 69-byte frame), validated 2026-09 / 2026-12:
 /// * `19..23` u32 LE  serial number
 /// * `23..25` u16 LE  status code
 /// * `25..27` u16 LE  AC power   (`scale_power_w`  -> /25.6 W on BDM-1200-LV)
 /// * `33..35` u16 LE  frequency  (/256 Hz)
 /// * `35..37` u16 LE  DSP temperature (/100 C)
+/// * `37..39` u16 LE  daily energy, total (`scale_energy_wh`, provisional 3.4 Wh/count)
+/// * `43/49/55` u16 LE  PV input 1/2/3 AC power (/25.6 W; sum to the total)
+/// * `45/51/57` u16 LE  PV input 1/2/3 daily energy (same scale; sum to 37..39)
 /// * `53..55` u16 LE  internal voltage (/51.2) -- NOT grid RMS; input-dependent
 ///
-/// Byte 37 is an upload counter (not daily energy); bytes 55-56 duplicate the
-/// power word and byte 57 duplicates byte 37.
+/// Bytes 37-38 were long taken for an upload counter, but a 40-packet capture
+/// (2026-12-11) showed it rising in proportion to power x time (2-3 counts per
+/// 5-minute report at ~100 W, 5-8 at ~300 W) and equal to the sum of the three
+/// per-input counters -- i.e. a daily energy accumulator. In single-input
+/// captures byte 57 "duplicating" byte 37 is the same fact: only input 3 was
+/// producing.
 pub fn parse_tphp_payload(input: &[u8], model: InverterModel) -> Result<NepTelemetry, String> {
     if input.len() < 69 {
         return Err(format!(
@@ -350,7 +371,7 @@ pub fn parse_tphp_payload(input: &[u8], model: InverterModel) -> Result<NepTelem
         ac_freq_hz: round2(u16le(33) as f64 / 256.0),
         dc_voltage_v: 0.0,
         temp_c: round2(u16le(35) as f64 / 100.0),
-        daily_energy_wh: 0.0,
+        daily_energy_wh: round2(model.scale_energy_wh(u16le(37))),
         version: String::new(),
         version_raw: u16le(39),
         reactive_power_var: 0.0,
@@ -358,6 +379,11 @@ pub fn parse_tphp_payload(input: &[u8], model: InverterModel) -> Result<NepTelem
             round2(model.scale_power_w(u16le(43))),
             round2(model.scale_power_w(u16le(49))),
             round2(model.scale_power_w(u16le(55))),
+        ],
+        pv_input_energy_wh: [
+            round2(model.scale_energy_wh(u16le(45))),
+            round2(model.scale_energy_wh(u16le(51))),
+            round2(model.scale_energy_wh(u16le(57))),
         ],
     })
 }
@@ -382,6 +408,30 @@ mod tests {
         assert_eq!(t.pv_input_power_w, [0.0, 0.0, 262.62]);
         let sum: f64 = t.pv_input_power_w.iter().sum();
         assert!((sum - t.ac_power_w).abs() < 0.05, "per-input sum {sum} vs total {}", t.ac_power_w);
+        // Energy: total counter 18 (byte 37); only input 3 producing, so its
+        // counter (byte 57) carries all of it.
+        assert_eq!(t.daily_energy_wh, 61.2); // 18 * 3.4
+        assert_eq!(t.pv_input_energy_wh, [0.0, 0.0, 61.2]);
+    }
+
+    #[test]
+    fn test_parse_tphp_three_inputs_with_energy() {
+        // Live 3-input BDM-1200-LV /t.php packet (2026-12-11 12:17, ~499 W),
+        // serial anonymized to 0xDEADBEEF with both checksums recomputed.
+        // Bytes 15-18 are 0x2813c1f0 rather than 0xC3C3C3C3 on this unit.
+        let hex = "793e004014ffffffffffffffff34002813c1f0efbeadde0000ee316b1b80080001253c310ccd0005ec6b1b6e1043003e1bd3104500fe1aab104400000000000000badbe0c4";
+        let bytes = hex::decode(hex).unwrap();
+        let t = parse_tphp_payload(&bytes, InverterModel::Bdm1200Lv).unwrap();
+        assert_eq!(t.serial_number, 0xdeadbeef);
+        assert_eq!(t.ac_power_w, 499.3); // 12782 / 25.6
+        assert_eq!(t.pv_input_power_w, [164.3, 168.24, 166.68]); // 4206, 4307, 4267
+        let p_sum: f64 = t.pv_input_power_w.iter().sum();
+        assert!((p_sum - t.ac_power_w).abs() < 0.1);
+        // Energy counters: total 205, inputs 67 + 69 + 68 = 204 (within rounding).
+        assert_eq!(t.daily_energy_wh, 697.0); // 205 * 3.4
+        assert_eq!(t.pv_input_energy_wh, [227.8, 234.6, 231.2]);
+        let e_sum: f64 = t.pv_input_energy_wh.iter().sum();
+        assert!((e_sum - t.daily_energy_wh).abs() <= 2.0 * BDM1200LV_WH_PER_COUNT);
     }
 
     #[test]
